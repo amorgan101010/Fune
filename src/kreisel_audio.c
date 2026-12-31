@@ -64,6 +64,8 @@ typedef struct track {
     /* The last note of a Poly or Unison track, in 1/16 semitones: the VOICE page's glide starts there. 0 is none yet. It
      * can't share glide_last, which the engines with a glide of their own keep in 1/256 of that unit. */
     int32_t vglide_last;
+    /* While that glide is under way, a voice's pitch is this many 1/65536 of a 1/16 semitone above its pitch_cur. */
+    uint16_t vglide_frac[NVOICE];
     int32_t lfo_amp;             /* the LFO as AMP takes it: a saw's, square's or S&H's step eased over a few blocks (Q15) */
     uint32_t lfo2_ph, lfo2_rnd;
     int32_t lfo2_val, lfo2_fade;
@@ -834,6 +836,31 @@ static voice_t *voice_alloc(track_t *t, uint32_t note)
 /* ENV 2's delay and hold: 0..100 -> 0 .. 2 s on a cubic curve (50 is 0.25 s), in blocks; (v^3 * 2889) >> 20 = v^3 * 2755 / 1e6 */
 static uint16_t e2_blocks(int v) { return (uint16_t)(((uint32_t)(v * v * v) * 2889u) >> 20); }
 
+/* Puts a voice's pitch at from (1/16 semitones). The VOICE page's glide takes it on to the note from there. */
+static void vglide_set(track_t *t, voice_t *v, int32_t from)
+{
+    v->pitch_cur = from;
+    t->vglide_frac[v - t->v] = 0;
+}
+
+/* One control tick of the VOICE page's glide (1 .. 127). It has one speed for every interval: an octave takes the time that
+ * the page shows. Returns the part of the pitch that pitch_cur leaves out, for vmod_t's fine: without it, a slow glide would
+ * be heard as steps of 1/16 semitone. */
+static int32_t vglide_tick(track_t *t, voice_t *v, uint32_t glide)
+{
+    uint16_t *frac = &t->vglide_frac[v - t->v];
+    const int32_t d = (v->pitch16 - v->pitch_cur) * 65536 - *frac;
+    if (d) {
+        /* ENV_LIN is the share of the shown time that one tick takes, in Q24. An octave is 192 * 65536 of our units, so the
+         * step is 192 / 256 of that. */
+        const int32_t step = (int32_t)(ENV_LIN[glide] - (ENV_LIN[glide] >> 2));
+        const int32_t pos = v->pitch_cur * 65536 + *frac + (d > step ? step : d < -step ? -step : d);
+        v->pitch_cur = pos >> 16;
+        *frac = (uint16_t)(pos & 65535);
+    }
+    return (*frac * 15) >> 16;
+}
+
 static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel)
 {
     const engine_t *e = dsp_of(t->engine);
@@ -851,7 +878,7 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel)
     v->stage = 1;
     v->age = ++vage;
     v->pitch16 = (int32_t)note * 16;
-    if (!held) v->pitch_cur = v->pitch16;   /* a new voice starts on its note; a held one keeps pitch_cur for the glide */
+    if (!held) vglide_set(t, v, v->pitch16);   /* a new voice starts on its note; a held one keeps pitch_cur for the glide */
     v->mvel = (uint8_t)vel;
     { uint32_t s = t->lfo2_rnd ? t->lfo2_rnd : 0xA341316Cu; s ^= s << 13; s ^= s >> 17; s ^= s << 5; t->lfo2_rnd = s; v->mrnd = (int16_t)((int32_t)(s >> 16) - 32768); }
     v->fine = 0;
@@ -926,7 +953,7 @@ static int tone_on_lane(KAudio *a, int t, int note, int vel, int lane)
         tr->lane[v - tr->v] = (uint8_t)(m ? lane : 0);
         if(m) lane_vals(a, tr, t, lane, m);            /* (its note_on reads its lane's) */
         voice_start(tr, v, (uint32_t)note, (uint32_t)vel);
-        if (a->vglide[t] && from) v->pitch_cur = from;
+        if (a->vglide[t] && from) vglide_set(tr, v, from);
         tr->vglide_last = (int32_t)note * 16;
         if(m) load_params(a, t);
         if (a->vmode[t] == 3 && lane < 0) {   /* Unison: two more voices, a little apart */
@@ -936,7 +963,7 @@ static int tone_on_lane(KAudio *a, int t, int note, int vel, int lane)
                 if (w == v) break;
                 voice_start(tr, w, (uint32_t)note, (uint32_t)vel);
                 w->fine = u ? 18 : -18;
-                if (a->vglide[t] && from) w->pitch_cur = from;
+                if (a->vglide[t] && from) vglide_set(tr, w, from);
             }
         }
     }
@@ -1164,7 +1191,7 @@ static uint32_t track_block(KAudio *a, int ti, int32_t *out)
         for(i = 0; i < NVOICE; i++) {
             voice_t *v = &t->v[i];
             vmod_t m;
-            int32_t env, pitch, e2, e2raw;
+            int32_t env, pitch, e2, e2raw, gfine = 0;
             if(!v->active) continue;
             if(lanes) lane_vals(a, t, ti, t->lane[i] % K_LANES, lanes);
             env = env_tick(t, v);
@@ -1183,15 +1210,13 @@ static uint32_t track_block(KAudio *a, int ti, int32_t *out)
             m.amp0 = v->env_out;
             v->env_out = m.amp1;
             if(!env && !m.amp0 && v->stage == 2 && !e->sampled) continue;   /* held at a silent sustain */
-            if (a->vglide[ti] && v->pitch_cur != v->pitch16) {   /* Glide: toward the note, faster when Glide is low */
-                const int32_t d = v->pitch16 - v->pitch_cur, step = 1 + (127 - a->vglide[ti]) / 8;
-                v->pitch_cur += d > step ? step : d < -step ? -step : d;
-            } else v->pitch_cur = v->pitch16;
+            if (a->vglide[ti]) gfine = vglide_tick(t, v, a->vglide[ti]);
+            else vglide_set(t, v, v->pitch16);
             pitch = v->pitch_cur + a->tune16 + (a->bend[ti] >> 8) + ((a->lv.tmask >> ti & 1u) ? a->lv.bend16 : 0) + ((lfo * p[P_LD_PIT] * 3) >> 15) + ((m.envq15 * p[P_ED_PIT] * 3) >> 15)
                     + ((e2 * p[P_ED_PIT] * 3) >> 15);
             m.pitch16 = clamp(pitch, 0, 2047);
             m.inc = pitch_inc((uint32_t)m.pitch16);
-            m.fine = v->fine + a->tune_fine + (((a->bend[ti] & 255) * 15) >> 8);   /* (the bend under 1/16 semitone: 14.81 a 1/16) */
+            m.fine = v->fine + a->tune_fine + gfine + (((a->bend[ti] & 255) * 15) >> 8);   /* (the bend under 1/16 semitone: 14.81 a 1/16) */
             if(m.fine) m.inc += (uint32_t)((int32_t)(m.inc >> 12) * m.fine);
             m.cutoff = ((lfo * p[P_LD_FLT]) >> 7) +
                        (phase ? 0 : ((m.envq15 * p[P_ED_FLT]) >> 7) + ((e2 * p[P_ED_FLT]) >> 7));

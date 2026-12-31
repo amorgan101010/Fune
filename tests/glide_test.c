@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: MPL-2.0
- * The VOICE page's GLIDE, measured in the sound: a note after another starts in its place in every voice mode. */
+ * The VOICE page's GLIDE, measured in the sound: a note after another starts in its place in every voice mode, and an octave
+ * takes the time the page shows, with no steps to hear. */
 #include "kreisel_audio.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 enum { POLY, MONO, LEGATO, UNISON };
 /* Slots on the SOUND page. GLIDE is Retro's, Phase's and Digital's own glide, not the VOICE page's. */
@@ -66,6 +68,65 @@ static int second_note(uint32_t uid, int mode, int glide)
     return crossings(SECONDS(0.1), NULL);
 }
 
+/* One slide in Legato, from note a to note b, on Retro with a single sine. Returns the time until the sound is within 0.03
+ * semitones of b, in ms. steepest gets the largest change of pitch from one wave to the next, in semitones. */
+static double slide(int glide, int a, int b, double *steepest)
+{
+    enum { DTN = 2, WAVE1 = 4, LVL2 = 7, CUT = 12, SINE_WAVE = 3 };
+    KVal *p = app.params[0][K_PAGE_SOUND] + SOUND_SLOT(0);
+    float block[2 * K_AUDIO_BLOCK], last = 0;
+    double before = -1, pitch = -1;
+    setup(K_UID('K', 'A', 'N', 'L'), LEGATO, glide);
+    p[DTN] = 0;
+    p[WAVE1] = SINE_WAVE;
+    p[LVL2] = 0;
+    p[CUT] = 127;
+    app.params[0][K_PAGE_ENV1][2] = 100;
+    k_audio_sync(&audio, &app);
+    play(a, 1);
+    crossings(SECONDS(0.5), NULL);
+    play(b, 1);
+    *steepest = 0;
+    for (int n = 0; n < SECONDS(30); n += K_AUDIO_BLOCK) {
+        k_audio_render(&audio, block, K_AUDIO_BLOCK);
+        for (int i = 0; i < K_AUDIO_BLOCK; i++) {
+            const float x = block[2 * i];
+            if (last < 0 && x >= 0) {
+                const double at = n + i - x / (x - last);
+                if (before >= 0) {
+                    const double now = 69 + 12 * log2(K_AUDIO_FS / (at - before) / 440);
+                    if (pitch >= 0 && fabs(now - pitch) > *steepest) *steepest = fabs(now - pitch);
+                    pitch = now;
+                    if (fabs(now - b) < 0.03) return at * 1000 / K_AUDIO_FS;
+                }
+                before = at;
+            }
+            last = x;
+        }
+    }
+    return INFINITY;
+}
+
+static void times(void)
+{
+    static const struct { int glide, from, to; } SLIDES[] = {
+        {48, 60, 72}, {64, 60, 72}, {80, 60, 72}, {96, 60, 72}, {104, 60, 72}, {112, 60, 72}, {119, 60, 72}, {120, 60, 72}, {127, 60, 72},
+        {96, 72, 60}, {127, 72, 60}, {112, 60, 61}, {127, 60, 61}, {96, 48, 72},
+    };
+    for (unsigned i = 0; i < sizeof SLIDES / sizeof *SLIDES; i++) {
+        const int glide = SLIDES[i].glide, from = SLIDES[i].from, to = SLIDES[i].to;
+        const double shown = pow(10000, glide / 127.0), want = shown * abs(to - from) / 12;
+        /* How far the pitch moves during the longest wave, that of the lower note. */
+        const double wave = 12 / shown * 1000 / (440 * pow(2, ((from < to ? from : to) - 69) / 12.0));
+        double steepest;
+        const double took = slide(glide, from, to, &steepest);
+        printf("GLIDE %d (%.0f ms), note %d to %d: %.0f ms, %.3f semitones at most from wave to wave\n", glide, shown, from, to, took, steepest);
+        assert(fabs(took - want) < want * 0.03 + 5);
+        /* A slide in steps of 1/16 semitone (0.0625) would jump by more than this. */
+        assert(steepest < wave + 0.02);
+    }
+}
+
 int main(void)
 {
     static const struct { const char *name; uint32_t uid; int glide; } ENGINES[] = {
@@ -100,6 +161,7 @@ int main(void)
             assert(low < 0.1);
         }
     }
-    puts("VOICE GLIDE: every engine and mode starts in its place OK");
+    times();
+    puts("VOICE GLIDE: every engine and mode starts in its place, an octave takes the time shown OK");
     return 0;
 }

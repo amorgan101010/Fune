@@ -194,7 +194,7 @@ add_test(NAME kreisel_step_test COMMAND kreisel_step_test)
 add_executable(kreisel_audio_quality_test tests/audio_quality_test.c)
 target_link_libraries(kreisel_audio_quality_test PRIVATE kreisel_core m)
 add_test(NAME kreisel_audio_quality_test COMMAND kreisel_audio_quality_test)
-add_executable(kreisel_glide_test tests/glide_test.c)   # the VOICE page's glide: where a note starts
+add_executable(kreisel_glide_test tests/glide_test.c)   # the VOICE page's glide: where a note starts, and how long it takes
 target_link_libraries(kreisel_glide_test PRIVATE kreisel_core m)
 add_test(NAME kreisel_glide_test COMMAND kreisel_glide_test)
 add_executable(kreisel_engine_curves_test tests/engine_curves_test.c)   # the engines' knobs: even along their ranges, no jumps (tools/engine_sweep.c)
