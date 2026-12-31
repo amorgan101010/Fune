@@ -61,6 +61,9 @@ typedef struct track {
     uint8_t tail_eng, tail_left; /* a post stage ringing out after the track left its engine: that engine, blocks left (engine_tail) */
     int16_t tail_p[K_ENGINE_PARAMS];   /* (its values as the track left it: its post reads them) */
     int32_t glide_last;          /* Kreisel's ANALOG: the pitch its last voice reached (1/16 st << 8), where a glide starts; 0 none */
+    /* The last note of a Poly or Unison track, in 1/16 semitones: the VOICE page's glide starts there. 0 is none yet. It
+     * can't share glide_last, which the engines with a glide of their own keep in 1/256 of that unit. */
+    int32_t vglide_last;
     int32_t lfo_amp;             /* the LFO as AMP takes it: a saw's, square's or S&H's step eased over a few blocks (Q15) */
     uint32_t lfo2_ph, lfo2_rnd;
     int32_t lfo2_val, lfo2_fade;
@@ -919,12 +922,12 @@ static int tone_on_lane(KAudio *a, int t, int note, int vel, int lane)
     v = voice_alloc(tr, (uint32_t)note);
     {
         const int m = lane >= 0 && lane < K_LANES ? k_plugin_lane_params(tr->engine) : 0;
-        const int32_t from = tr->glide_last;
+        const int32_t from = tr->vglide_last;
         tr->lane[v - tr->v] = (uint8_t)(m ? lane : 0);
         if(m) lane_vals(a, tr, t, lane, m);            /* (its note_on reads its lane's) */
         voice_start(tr, v, (uint32_t)note, (uint32_t)vel);
         if (a->vglide[t] && from) v->pitch_cur = from;
-        tr->glide_last = (int32_t)note * 16;
+        tr->vglide_last = (int32_t)note * 16;
         if(m) load_params(a, t);
         if (a->vmode[t] == 3 && lane < 0) {   /* Unison: two more voices, a little apart */
             int u;
