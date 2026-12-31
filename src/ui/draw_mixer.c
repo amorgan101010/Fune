@@ -4,7 +4,7 @@
 #include "draw_int.h"
 #include "kreisel_audio.h"
 
-/* four values as bars, or as faders with handles */
+/* a page's values as bars, or as faders with handles */
 /* a bus (BUS 1, BUS 2): its four values as bars (faders: as faders) */
 void pic_levels(KApp *a, int faders)
 {
@@ -14,6 +14,9 @@ void pic_levels(KApp *a, int faders)
     x0 = pic.x + (pic.w - used) / 2;
     for (i = 0; i < n; i++) {
         int v = k_param_get(a, a->page, i), x = x0 + i * (bw + 10), hot = hot_param(a, i);   /* (by the values' table: a bus's are the song's) */
+        KParamProps p;
+        /* The picture shows where the value stands in its own range, in percent. Not every range is 0 .. 100. */
+        if (k_param_props(a, k_param_ref(a, a->page, i), &p) && p.hi > p.lo) v = ((v < p.lo ? p.lo : v > p.hi ? p.hi : v) - p.lo) * 100 / (p.hi - p.lo);
         if (faders) {
             int cx = x + bw / 2, hy = gy + gh - gh * v / 100;
             slot(cx, gy, gh);

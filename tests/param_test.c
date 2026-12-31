@@ -20,6 +20,11 @@ static void check(KApp *a)
             assert(p.lo <= p.hi);
             assert(p.center == K_NO_CENTER || (p.center >= p.lo && p.center <= p.hi));
             if (!(p.flags & K_PF_NORESET)) assert(p.reset >= p.lo && p.reset <= p.hi);
+            if (r.id == K_P_RAW && r.idx < k_param_count((KPage)r.page) && k_page_desc((KPage)r.page)) {
+                /* A value with no entry in the table has the range and the default of its own item on the page. */
+                const KParamDesc *d = &k_page_desc((KPage)r.page)[r.idx];
+                assert(p.lo == d->min && p.hi == d->max && p.reset == d->def);
+            }
             {   /* set outright far out either way, and a turn: within the range (then put back) */
                 KVal *v = k_param_at(a, r); int old = *v;
                 if (k_ref_set(a, r, 30000)) assert(*v <= p.hi);

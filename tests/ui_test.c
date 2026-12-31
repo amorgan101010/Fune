@@ -673,6 +673,22 @@ int main(void)
         assert(memcmp(before, cv->px, sizeof before) == 0);
         ui_draw_shutdown();
     }
+    {   /* A slider stands where its value is in its own range: Glide's highest, 127, leaves its handle in the picture and the header
+         * as it was. */
+        static gpix_t before[240 * 240];
+        KApp b; KCursorVisual c = {0}; const GCanvas *cv;
+        int i, first = -1;
+        k_init(&b); k_set_shown(&b, k_profile_find("fm1")->shown); k_set_layout(&b, k_profile_layout(k_profile_find("fm1")));
+        k_open_page(&b, K_PAGE_VOICE);
+        assert(ui_draw_init(k_profile_find("fm1"), K_THEME_DARK));
+        ui_draw(&b, &c, 5000); cv = ui_draw_canvas();
+        memcpy(before, cv->px, sizeof before);
+        b.params[0][K_PAGE_VOICE][1] = 127;
+        ui_draw(&b, &c, 5000); cv = ui_draw_canvas();
+        for (i = 0; i < 240 * 240 && first < 0; i++) if (cv->px[i] != before[i]) first = i / 240;
+        assert(first >= 27);
+        ui_draw_shutdown();
+    }
     puts("kreisel ui tests: OK");
     return 0;
 }

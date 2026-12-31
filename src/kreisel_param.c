@@ -232,7 +232,7 @@ int k_param_props(const KApp *a, KParamRef r, KParamProps *p)
     if (e->at == AT_RAW) {
         const KParamDesc *d = k_page_desc((KPage)r.page);
         if (d && r.idx < k_param_count((KPage)r.page)) {
-            p->d = d[r.idx]; p->lo = d->min; p->hi = d->max; p->reset = d->def;
+            p->d = d[r.idx]; p->lo = p->d.min; p->hi = p->d.max; p->reset = p->d.def;
             p->center = (int16_t)desc_center(&p->d);
             return 1;
         }
